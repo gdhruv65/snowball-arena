@@ -1,0 +1,189 @@
+
+/* =================================
+   SNOWBALL ARENA - GAME INTERFACE
+================================= */
+
+.app {
+  min-height: 100vh;
+  width: 100%;
+  color: #edf7ff;
+  font-family: "Segoe UI", Arial, sans-serif;
+  background:
+    radial-gradient(ellipse at 50% 0%, #193d60 0%, transparent 55%),
+    linear-gradient(145deg, #071421, #0b1e31 55%, #102b43);
+  overflow-x: hidden;
+}
+
+/* HEADER */
+
+.game-header {
+  min-height: 82px;
+  padding: 14px 4%;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  background: rgba(7, 21, 36, 0.82);
+  border-bottom: 1px solid rgba(125, 204, 255, 0.18);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.22);
+  backdrop-filter: blur(16px);
+}
+
+.game-header h1 {
+  margin: 0;
+  font-size: clamp(20px, 2.4vw, 29px);
+  font-weight: 900;
+  letter-spacing: 2.5px;
+  color: #eaf7ff;
+  text-shadow: 0 0 18px rgba(90, 190, 255, 0.3);
+}
+
+.player-status {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.player-status span {
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: rgba(45, 103, 148, 0.2);
+  border: 1px solid rgba(116, 197, 255, 0.2);
+  color: #d8efff;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+}
+
+/* MAIN GAME AREA */
+
+.game-container {
+  width: min(1500px, 100%);
+  margin: 0 auto;
+  padding: 26px 3%;
+}
+
+/* GAME WINDOW */
+
+.game-screen {
+  position: relative;
+  width: 100%;
+  height: min(74vh, 800px);
+  min-height: 440px;
+  overflow: hidden;
+  background: #9acbe8;
+  border: 1px solid rgba(151, 218, 255, 0.55);
+  border-radius: 18px;
+  box-shadow:
+    0 0 0 5px rgba(94, 169, 217, 0.06),
+    0 18px 55px rgba(0, 0, 0, 0.38),
+    0 0 45px rgba(65, 170, 230, 0.12);
+}
+
+.game-screen canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+/* CONTROLS PANEL */
+
+.game-controls {
+  margin-top: 18px;
+  padding: 17px 22px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-radius: 15px;
+  background: rgba(15, 39, 61, 0.8);
+  border: 1px solid rgba(125, 204, 255, 0.15);
+  box-shadow: 0 8px 25px rgba(0, 0, 0, 0.18);
+}
+
+.game-controls span {
+  padding: 9px 13px;
+  color: #c7dced;
+  font-size: 13px;
+  background: rgba(92, 151, 193, 0.1);
+  border: 1px solid rgba(139, 204, 246, 0.12);
+  border-radius: 9px;
+  white-space: nowrap;
+}
+
+.game-controls b {
+  color: #7ed4ff;
+  font-weight: 800;
+}
+
+/* HOVER EFFECTS */
+
+.game-controls span:hover {
+  background: rgba(71, 159, 217, 0.2);
+  border-color: rgba(126, 212, 255, 0.4);
+  transition: 0.2s ease;
+}
+
+/* TABLET */
+
+@media (max-width: 850px) {
+  .game-container {
+    padding: 18px 2%;
+  }
+
+  .game-screen {
+    height: 68vh;
+    min-height: 380px;
+  }
+
+  .game-controls {
+    gap: 8px;
+    padding: 13px;
+  }
+}
+
+/* MOBILE */
+
+@media (max-width: 600px) {
+  .game-header {
+    flex-direction: column;
+    padding: 16px 10px;
+    gap: 12px;
+  }
+
+  .game-header h1 {
+    font-size: 21px;
+  }
+
+  .player-status {
+    gap: 8px;
+  }
+
+  .player-status span {
+    padding: 8px 11px;
+    font-size: 11px;
+  }
+
+  .game-container {
+    padding: 12px;
+  }
+
+  .game-screen {
+    height: 65vh;
+    min-height: 350px;
+    border-radius: 12px;
+  }
+
+  .game-controls {
+    gap: 7px;
+    padding: 12px 8px;
+  }
+
+  .game-controls span {
+    font-size: 11px;
+    padding: 8px;
+  }
+}
