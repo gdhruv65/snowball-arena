@@ -64,12 +64,18 @@ function clearRoomTimer(room) {
     clearInterval(room.timer);
     room.timer = null;
   }
+
+  if (room.countdownTimer) {
+    clearInterval(room.countdownTimer);
+    room.countdownTimer = null;
+  }
 }
 
 function finishMatch(roomCode, room, reason = "time") {
   if (room.status !== "playing") return;
 
   clearRoomTimer(room);
+  clearPowerups(roomCode, room);
   room.status = "finished";
 
   const players = getRoomPlayers(room);
@@ -103,64 +109,152 @@ function finishMatch(roomCode, room, reason = "time") {
   console.log(`Match in ${roomCode} ended (${reason})`);
 }
 
-function startMatch(roomCode, room) {
-  if (room.status === "playing" || room.players.size < 2) return;
+// POWER-UP FUNCTIONS: declared only once.
 
-  room.status = "playing";
+function spawnPowerup(roomCode, room) {
+  if (room.status !== "playing" || room.powerups.size >= 3) return;
+
+  const types = ["health", "rapid", "power"];
+  const type = types[Math.floor(Math.random() * types.length)];
+
+  const id = `pickup-${Date.now()}-${Math.random()
+    .toString(36)
+    .slice(2, 7)}`;
+
+  const pickup = {
+    id,
+    type,
+    x: Math.round((Math.random() * 44 - 22) * 10) / 10,
+    z: Math.round((Math.random() * 44 - 22) * 10) / 10
+  };
+
+  room.powerups.set(id, pickup);
+  io.to(roomCode).emit("powerupSpawned", pickup);
+}
+
+function startPowerupSpawns(roomCode, room) {
+  if (room.powerupTimer) {
+    clearInterval(room.powerupTimer);
+  }
+
+  room.powerups.clear();
+  spawnPowerup(roomCode, room);
+
+  room.powerupTimer = setInterval(() => {
+    spawnPowerup(roomCode, room);
+  }, 9000);
+}
+
+function clearPowerups(roomCode, room) {
+  if (room.powerupTimer) {
+    clearInterval(room.powerupTimer);
+  }
+
+  room.powerupTimer = null;
+
+  for (const id of room.powerups.keys()) {
+    io.to(roomCode).emit("powerupRemoved", { id });
+  }
+
+  room.powerups.clear();
+}
+
+function startMatch(roomCode, room) {
+  if (room.status !== "waiting" || room.players.size < 2) return;
+
+  room.status = "countdown";
   room.timeLeft = MATCH_DURATION;
 
-  io.to(roomCode).emit("matchStarted", {
-    timeLeft: room.timeLeft,
-    duration: MATCH_DURATION
-  });
+  let countdown = 3;
 
-  broadcastStats(roomCode, room);
+  io.to(roomCode).emit("matchCountdown", { countdown });
 
-  room.timer = setInterval(() => {
-    if (room.status !== "playing") {
+  room.countdownTimer = setInterval(() => {
+    if (room.status !== "countdown" || room.players.size < 2) {
       clearRoomTimer(room);
+
+      if (room.status === "countdown") {
+        room.status = "waiting";
+
+        io.to(roomCode).emit("matchState", {
+          status: "waiting",
+          timeLeft: MATCH_DURATION
+        });
+      }
+
       return;
     }
 
-    room.timeLeft = Math.max(0, room.timeLeft - 1);
+    countdown -= 1;
 
-    io.to(roomCode).emit("matchTimer", {
-      timeLeft: room.timeLeft
+    if (countdown > 0) {
+      io.to(roomCode).emit("matchCountdown", { countdown });
+      return;
+    }
+
+    clearInterval(room.countdownTimer);
+    room.countdownTimer = null;
+
+    room.status = "playing";
+    room.timeLeft = MATCH_DURATION;
+
+    io.to(roomCode).emit("matchStarted", {
+      timeLeft: room.timeLeft,
+      duration: MATCH_DURATION
     });
 
-    const alive = [...room.players.values()].filter(
-      player => !player.eliminated && player.health > 0
-    );
+    broadcastStats(roomCode, room);
+    startPowerupSpawns(roomCode, room);
 
-    if (alive.length <= 1 && room.players.size >= 2) {
-      finishMatch(roomCode, room, "elimination");
-      return;
-    }
+    room.timer = setInterval(() => {
+      if (room.status !== "playing") {
+        clearRoomTimer(room);
+        return;
+      }
 
-    if (room.timeLeft <= 0) {
-      finishMatch(roomCode, room, "time");
-    }
+      room.timeLeft = Math.max(0, room.timeLeft - 1);
+
+      io.to(roomCode).emit("matchTimer", {
+        timeLeft: room.timeLeft
+      });
+
+      const alive = [...room.players.values()].filter(
+        player => !player.eliminated && player.health > 0
+      );
+
+      if (alive.length <= 1 && room.players.size >= 2) {
+        finishMatch(roomCode, room, "elimination");
+        return;
+      }
+
+      if (room.timeLeft <= 0) {
+        finishMatch(roomCode, room, "time");
+      }
+    }, 1000);
   }, 1000);
 }
 
 function resetMatch(roomCode, room) {
   clearRoomTimer(room);
+  clearPowerups(roomCode, room);
 
   for (const player of room.players.values()) {
     player.health = 100;
     player.score = 0;
     player.eliminated = false;
     player.lastThrowAt = 0;
+    player.rapidUntil = 0;
+    player.powerUntil = 0;
   }
 
   room.status = "waiting";
   room.timeLeft = MATCH_DURATION;
 
   const spawnPositions = [
-    [0, -7],
-    [0, 7],
-    [-7, -7],
-    [7, 7]
+    [0, 0],
+    [3, 0],
+    [-3, 0],
+    [0, 3]
   ];
 
   let index = 0;
@@ -171,6 +265,7 @@ function resetMatch(roomCode, room) {
     player.x = x;
     player.z = z;
     player.rotation = 0;
+
     index++;
   }
 
@@ -204,10 +299,9 @@ app.get("/", (req, res) => {
   res.send("Snowball Arena multiplayer server is running!");
 });
 
-io.on("connection", (socket) => {
+io.on("connection", socket => {
   console.log("Player connected:", socket.id);
 
-  // CREATE ROOM
   socket.on("createRoom", ({ username } = {}) => {
     if (socket.data.roomCode) return;
 
@@ -217,22 +311,28 @@ io.on("connection", (socket) => {
       id: socket.id,
       username: String(username || "Player").slice(0, 16),
       x: 0,
-      z: -7,
+      z: 0,
       rotation: 0,
       health: 100,
       score: 0,
       eliminated: false,
-      lastThrowAt: 0
+      lastThrowAt: 0,
+      rapidUntil: 0,
+      powerUntil: 0
     };
 
     const room = {
       players: new Map([[socket.id, player]]),
       status: "waiting",
       timeLeft: MATCH_DURATION,
-      timer: null
+      timer: null,
+      countdownTimer: null,
+      powerupTimer: null,
+      powerups: new Map()
     };
 
     rooms.set(roomCode, room);
+
     socket.join(roomCode);
     socket.data.roomCode = roomCode;
 
@@ -248,11 +348,9 @@ io.on("connection", (socket) => {
     });
 
     broadcastStats(roomCode, room);
-
     console.log(`Room ${roomCode} created`);
   });
 
-  // JOIN ROOM
   socket.on("joinRoom", ({ username, roomCode } = {}) => {
     const code = String(roomCode || "").trim().toUpperCase();
     const room = rooms.get(code);
@@ -272,16 +370,19 @@ io.on("connection", (socket) => {
       return;
     }
 
-    if (room.status === "playing") {
-      socket.emit("roomError", "This match is already in progress.");
+    if (room.status !== "waiting") {
+      socket.emit(
+        "roomError",
+        "This match is already starting or in progress."
+      );
       return;
     }
 
     const spawnPositions = [
-      [0, -7],
-      [0, 7],
-      [-7, -7],
-      [7, 7]
+      [0, 0],
+      [3, 0],
+      [-3, 0],
+      [0, 3]
     ];
 
     const [spawnX, spawnZ] =
@@ -296,10 +397,13 @@ io.on("connection", (socket) => {
       health: 100,
       score: 0,
       eliminated: false,
-      lastThrowAt: 0
+      lastThrowAt: 0,
+      rapidUntil: 0,
+      powerUntil: 0
     };
 
     room.players.set(socket.id, player);
+
     socket.join(code);
     socket.data.roomCode = code;
 
@@ -324,7 +428,6 @@ io.on("connection", (socket) => {
     }
   });
 
-  // PLAYER MOVEMENT AND PUSHBACK
   socket.on("playerMove", ({ x, z, rotation } = {}) => {
     const code = socket.data.roomCode;
     const room = rooms.get(code);
@@ -346,7 +449,6 @@ io.on("connection", (socket) => {
 
       let dx = nextX - other.x;
       let dz = nextZ - other.z;
-
       let distance = Math.sqrt(dx * dx + dz * dz);
 
       if (distance < PLAYER_DISTANCE) {
@@ -385,8 +487,7 @@ io.on("connection", (socket) => {
     });
   });
 
-  // THROW SNOWBALL
-  socket.on("throwSnowball", ({ direction } = {}) => {
+  socket.on("throwSnowball", ({ direction, charge = 0 } = {}) => {
     const code = socket.data.roomCode;
     const room = rooms.get(code);
     const player = room?.players.get(socket.id);
@@ -396,32 +497,49 @@ io.on("connection", (socket) => {
     if (
       !direction ||
       !Number.isFinite(direction.x) ||
-      !Number.isFinite(direction.z)
+      !Number.isFinite(direction.z) ||
+      (direction.y !== undefined && !Number.isFinite(direction.y))
     ) return;
 
     const now = Date.now();
+    const chargeLevel = Math.max(
+      0,
+      Math.min(1, Number.isFinite(charge) ? charge : 0)
+    );
 
-    if (now - player.lastThrowAt < 550) return;
+    const cooldown = player.rapidUntil > now ? 220 : 550;
+
+    if (now - player.lastThrowAt < cooldown) return;
+
     player.lastThrowAt = now;
 
     let dx = direction.x;
+    let dy = Number.isFinite(direction.y) ? direction.y : 0;
     let dz = direction.z;
 
-    const length = Math.sqrt(dx * dx + dz * dz);
+    const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+
     if (length < 0.001) return;
 
     dx /= length;
+    dy /= length;
     dz /= length;
 
     const projectile = {
-      id: `${socket.id}-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      id: `${socket.id}-${now}-${Math.random()
+        .toString(36)
+        .slice(2, 7)}`,
       ownerId: socket.id,
       x: player.x + dx * 0.9,
       y: 1.6,
       z: player.z + dz * 0.9,
-      vx: dx * SNOWBALL_SPEED,
-      vy: SNOWBALL_LIFT,
-      vz: dz * SNOWBALL_SPEED,
+      vx: dx * (SNOWBALL_SPEED + chargeLevel * 6),
+      vy:
+        dy * (SNOWBALL_SPEED + chargeLevel * 6) +
+        SNOWBALL_LIFT * (1 - Math.abs(dy)),
+      vz: dz * (SNOWBALL_SPEED + chargeLevel * 6),
+      charge: chargeLevel,
+      size: 1 + chargeLevel * 0.65,
       age: 0
     };
 
@@ -430,14 +548,20 @@ io.on("connection", (socket) => {
       ownerId: projectile.ownerId,
       x: projectile.x,
       y: projectile.y,
-      z: projectile.z
+      z: projectile.z,
+      size: projectile.size,
+      charge: projectile.charge
     });
 
     const interval = setInterval(() => {
       const currentRoom = rooms.get(code);
       const shooter = currentRoom?.players.get(projectile.ownerId);
 
-      if (!currentRoom || !shooter || currentRoom.status !== "playing") {
+      if (
+        !currentRoom ||
+        !shooter ||
+        currentRoom.status !== "playing"
+      ) {
         clearInterval(interval);
         return;
       }
@@ -473,11 +597,15 @@ io.on("connection", (socket) => {
       }
 
       if (hitPlayer) {
-        hitPlayer.health = Math.max(
-          0,
-          hitPlayer.health - SNOWBALL_DAMAGE
+        const baseDamage = Math.round(
+          SNOWBALL_DAMAGE + projectile.charge * 25
         );
 
+        const damage = shooter.powerUntil > Date.now()
+          ? baseDamage * 2
+          : baseDamage;
+
+        hitPlayer.health = Math.max(0, hitPlayer.health - damage);
         shooter.score += 1;
 
         io.to(code).emit("snowballImpact", {
@@ -512,7 +640,10 @@ io.on("connection", (socket) => {
             p => !p.eliminated && p.health > 0
           );
 
-          if (remaining.length <= 1 && currentRoom.players.size >= 2) {
+          if (
+            remaining.length <= 1 &&
+            currentRoom.players.size >= 2
+          ) {
             finishMatch(code, currentRoom, "elimination");
           }
         }
@@ -546,7 +677,54 @@ io.on("connection", (socket) => {
     }, 50);
   });
 
-  // PLAY AGAIN
+  socket.on("collectPowerup", ({ id } = {}) => {
+    const code = socket.data.roomCode;
+    const room = rooms.get(code);
+    const player = room?.players.get(socket.id);
+    const pickup = room?.powerups.get(id);
+
+    if (
+      !room ||
+      room.status !== "playing" ||
+      !player ||
+      player.eliminated ||
+      !pickup
+    ) return;
+
+    const dx = player.x - pickup.x;
+    const dz = player.z - pickup.z;
+
+    if (dx * dx + dz * dz > 2.2 * 2.2) return;
+
+    room.powerups.delete(id);
+
+    const now = Date.now();
+    let label = "Power-up";
+
+    if (pickup.type === "health") {
+      player.health = Math.min(100, player.health + 35);
+      label = "Health Boost (+35 HP)";
+    } else if (pickup.type === "rapid") {
+      player.rapidUntil = now + 8000;
+      label = "Rapid Fire (8 seconds)";
+    } else if (pickup.type === "power") {
+      player.powerUntil = now + 8000;
+      label = "Power Throw (8 seconds)";
+    }
+
+    io.to(code).emit("powerupRemoved", { id });
+
+    io.to(code).emit("powerupCollected", {
+      id,
+      type: pickup.type,
+      label,
+      playerId: player.id,
+      username: player.username
+    });
+
+    broadcastStats(code, room);
+  });
+
   socket.on("playAgain", () => {
     const code = socket.data.roomCode;
     const room = rooms.get(code);
@@ -556,7 +734,6 @@ io.on("connection", (socket) => {
     resetMatch(code, room);
   });
 
-  // DISCONNECT
   socket.on("disconnect", () => {
     const code = socket.data.roomCode;
     const room = rooms.get(code);
@@ -569,7 +746,19 @@ io.on("connection", (socket) => {
 
       if (room.players.size === 0) {
         clearRoomTimer(room);
+        clearPowerups(code, room);
         rooms.delete(code);
+      } else if (
+        room.status === "countdown" &&
+        room.players.size < 2
+      ) {
+        clearRoomTimer(room);
+        room.status = "waiting";
+
+        io.to(code).emit("matchState", {
+          status: "waiting",
+          timeLeft: MATCH_DURATION
+        });
       } else if (room.status === "playing") {
         const alive = [...room.players.values()].filter(
           p => !p.eliminated && p.health > 0

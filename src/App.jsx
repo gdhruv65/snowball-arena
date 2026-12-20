@@ -20,11 +20,205 @@ function App() {
   const [playerCount, setPlayerCount] = useState(1);
   const [playerStats, setPlayerStats] = useState([]);
   const [combatMessage, setCombatMessage] = useState("");
+  const [eventFeed, setEventFeed] = useState([]);
   const [eliminationMessage, setEliminationMessage] = useState("");
   const [matchStatus, setMatchStatus] = useState("waiting");
   const [matchTime, setMatchTime] = useState(60);
+  const [countdownValue, setCountdownValue] = useState(3);
   const [matchResult, setMatchResult] = useState(null);
   const combatRef = useRef(null);
+  const connectedRef = useRef(false);
+  const audioContextRef = useRef(null);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [sfxVolume, setSfxVolume] = useState(70);
+  const [ambienceVolume, setAmbienceVolume] = useState(18);
+  const [audioSettingsOpen, setAudioSettingsOpen] = useState(false);
+  const ambientSourceRef = useRef(null);
+  const ambientGainRef = useRef(null);
+  const [chargeAmount, setChargeAmount] = useState(0);
+  const [isCharging, setIsCharging] = useState(false);
+  const [hitFeedback, setHitFeedback] = useState(false);
+  const [killStreak, setKillStreak] = useState(0);
+  const [activePowerups, setActivePowerups] = useState({});
+  const [powerupNow, setPowerupNow] = useState(Date.now());
+  const [streakAnnouncement, setStreakAnnouncement] = useState("");
+  const streakTimerRef = useRef(null);
+  const hitFeedbackTimerRef = useRef(null);
+
+  useEffect(() => { connectedRef.current = connected; }, [connected]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setPowerupNow(Date.now()), 100);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Lightweight arcade-style sound effects generated with Web Audio (no audio files).
+  function playGameSound(type) {
+    if (!soundEnabled) return;
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+      if (!audioContextRef.current) audioContextRef.current = new AudioContextClass();
+      const ctx = audioContextRef.current;
+      if (ctx.state === "suspended") ctx.resume();
+      const now = ctx.currentTime;
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
+      oscillator.connect(gain);
+      gain.connect(ctx.destination);
+
+      const sounds = {
+        throw: { start: 620, end: 260, duration: 0.11, volume: 0.055, wave: "triangle" },
+        impact: { start: 190, end: 85, duration: 0.16, volume: 0.075, wave: "sine" },
+        start: { start: 440, end: 740, duration: 0.24, volume: 0.06, wave: "triangle" },
+        eliminate: { start: 520, end: 180, duration: 0.32, volume: 0.07, wave: "sawtooth" },
+        win: { start: 520, end: 880, duration: 0.38, volume: 0.065, wave: "triangle" },
+        lose: { start: 300, end: 110, duration: 0.38, volume: 0.06, wave: "sine" }
+      };
+      const sound = sounds[type];
+      if (!sound) return;
+      oscillator.type = sound.wave;
+      oscillator.frequency.setValueAtTime(sound.start, now);
+      oscillator.frequency.exponentialRampToValueAtTime(sound.end, now + sound.duration);
+      gain.gain.setValueAtTime(sound.volume * (sfxVolume / 70), now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + sound.duration);
+      oscillator.start(now);
+      oscillator.stop(now + sound.duration + 0.015);
+    } catch (error) {
+      // Audio is optional; never interrupt gameplay if the browser blocks it.
+    }
+  }
+
+  function startAmbientSound() {
+    try {
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      if (!AudioContextClass) return;
+      if (!audioContextRef.current) audioContextRef.current = new AudioContextClass();
+      const ctx = audioContextRef.current;
+      if (ctx.state === "suspended") ctx.resume();
+      if (!ambientSourceRef.current) {
+        const bufferSize = 2 * ctx.sampleRate;
+        const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+        const channel = buffer.getChannelData(0);
+        for (let i = 0; i < bufferSize; i++) channel[i] = (Math.random() * 2 - 1) * 0.22;
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = true;
+        const filter = ctx.createBiquadFilter();
+        filter.type = "lowpass";
+        filter.frequency.value = 420;
+        const gain = ctx.createGain();
+        gain.gain.value = ambienceVolume / 100 * 0.12;
+        source.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        source.start();
+        ambientSourceRef.current = source;
+        ambientGainRef.current = gain;
+      }
+      if (ambientGainRef.current) {
+        ambientGainRef.current.gain.setTargetAtTime(ambienceVolume / 100 * 0.12, ctx.currentTime, 0.15);
+      }
+    } catch (error) {
+      // Ambient audio is optional and must never interrupt gameplay.
+    }
+  }
+
+  useEffect(() => {
+    if (ambientGainRef.current && audioContextRef.current) {
+      ambientGainRef.current.gain.setTargetAtTime(ambienceVolume / 100 * 0.12, audioContextRef.current.currentTime, 0.15);
+    }
+  }, [ambienceVolume]);
+
+  useEffect(() => {
+    return () => {
+      try { ambientSourceRef.current?.stop(); } catch (error) {}
+      ambientSourceRef.current = null;
+      ambientGainRef.current = null;
+      if (audioContextRef.current && audioContextRef.current.state !== "closed") audioContextRef.current.close();
+    };
+  }, []);
+
+  function createPlayerNameTag(name, health = 100) {
+    const canvas = document.createElement("canvas");
+    canvas.width = 512;
+    canvas.height = 160;
+    const context = canvas.getContext("2d");
+
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "rgba(8, 24, 43, 0.86)";
+    context.beginPath();
+    context.roundRect(18, 8, 476, 144, 24);
+    context.fill();
+    context.strokeStyle = "rgba(190, 230, 255, 0.9)";
+    context.lineWidth = 5;
+    context.stroke();
+
+    context.font = "bold 42px Arial";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = "#ffffff";
+    context.fillText(String(name || "Player").slice(0, 16), 256, 48);
+
+    context.fillStyle = "rgba(0,0,0,0.65)";
+    context.beginPath();
+    context.roundRect(72, 91, 368, 30, 15);
+    context.fill();
+
+    const hp = Math.max(0, Math.min(100, Number(health) || 0));
+    context.fillStyle = hp > 60 ? "#39df82" : hp > 25 ? "#ffc247" : "#ff555d";
+    context.beginPath();
+    context.roundRect(72, 91, 368 * hp / 100, 30, 15);
+    context.fill();
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    const material = new THREE.SpriteMaterial({
+      map: texture,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false
+    });
+    const sprite = new THREE.Sprite(material);
+    sprite.position.set(0, 3.35, 0);
+    sprite.scale.set(3.2, 1, 1);
+    sprite.renderOrder = 10;
+    sprite.userData.nameTagCanvas = canvas;
+    return sprite;
+  }
+
+  function updatePlayerNameTag(remote, data) {
+    const tag = remote?.userData?.nameTag;
+    if (!tag) return;
+    const canvas = tag.userData.nameTagCanvas;
+    const context = canvas?.getContext("2d");
+    if (!context) return;
+
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.fillStyle = "rgba(8, 24, 43, 0.86)";
+    context.beginPath();
+    context.roundRect(18, 8, 476, 144, 24);
+    context.fill();
+    context.strokeStyle = "rgba(190, 230, 255, 0.9)";
+    context.lineWidth = 5;
+    context.stroke();
+    context.font = "bold 42px Arial";
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    context.fillStyle = "#ffffff";
+    context.fillText(String(data.username || "Player").slice(0, 16), 256, 48);
+    context.fillStyle = "rgba(0,0,0,0.65)";
+    context.beginPath();
+    context.roundRect(72, 91, 368, 30, 15);
+    context.fill();
+    const hp = Math.max(0, Math.min(100, Number(data.health) || 0));
+    context.fillStyle = hp > 60 ? "#39df82" : hp > 25 ? "#ffc247" : "#ff555d";
+    context.beginPath();
+    context.roundRect(72, 91, 368 * hp / 100, 30, 15);
+    context.fill();
+    tag.material.map.needsUpdate = true;
+    tag.visible = !data.eliminated;
+  }
 
   function addRemotePlayer(data) {
     if (!sceneRef.current || !playerTemplateRef.current || !data?.id) return;
@@ -33,6 +227,9 @@ function App() {
     const remote = playerTemplateRef.current.clone(true);
     remote.position.set(data.x || 0, 0, data.z || 0);
     remote.rotation.y = data.rotation || 0;
+    const nameTag = createPlayerNameTag(data.username, data.health ?? 100);
+    remote.add(nameTag);
+    remote.userData.nameTag = nameTag;
     sceneRef.current.add(remote);
     remotePlayersRef.current.set(data.id, remote);
     setPlayerCount(remotePlayersRef.current.size + 1);
@@ -131,6 +328,11 @@ function App() {
 
       socket.on("playerStats", (players) => {
         setPlayerStats(players || []);
+        (players || []).forEach((player) => {
+          if (player.id === socket.id) return;
+          const remote = remotePlayersRef.current.get(player.id);
+          if (remote) updatePlayerNameTag(remote, player);
+        });
         const local = (players || []).find((p) => p.id === socket.id);
         if (local?.eliminated) {
           setEliminationMessage("You have been eliminated!");
@@ -142,11 +344,22 @@ function App() {
         setMatchTime(Number.isFinite(data.timeLeft) ? data.timeLeft : 60);
       });
 
+      socket.on("matchCountdown", (data) => {
+        setMatchStatus("countdown");
+        setCountdownValue(data.countdown ?? 3);
+        setCombatMessage("Get ready! The match is about to begin.");
+      });
+
       socket.on("matchStarted", (data) => {
+        playGameSound("start");
         setMatchStatus("playing");
+        setCountdownValue(0);
         setMatchTime(data.timeLeft ?? 60);
         setMatchResult(null);
+        setEventFeed([]);
         setEliminationMessage("");
+        setKillStreak(0);
+        setStreakAnnouncement("");
         setCombatMessage("MATCH STARTED! Good luck!");
       });
 
@@ -155,6 +368,8 @@ function App() {
       });
 
       socket.on("matchEnded", (data) => {
+        const localWon = data.winnerId === socket.id;
+        playGameSound(localWon ? "win" : "lose");
         setMatchStatus("finished");
         setMatchTime(data.timeLeft ?? 0);
         setMatchResult(data);
@@ -163,9 +378,39 @@ function App() {
       socket.on("matchReset", (data) => {
         setMatchStatus(data.status || "waiting");
         setMatchTime(data.timeLeft ?? 60);
+        setCountdownValue(3);
         setMatchResult(null);
+        setEventFeed([]);
         setEliminationMessage("");
+        setKillStreak(0);
+        setActivePowerups({});
+        setStreakAnnouncement("");
         setCombatMessage("New match! Get ready!");
+      });
+
+      socket.on("powerupSpawned", (data) => {
+        combatRef.current?.powerupSpawn(data);
+      });
+
+      socket.on("powerupRemoved", (data) => {
+        combatRef.current?.powerupRemove(data.id);
+      });
+
+      socket.on("powerupCollected", (data) => {
+        combatRef.current?.powerupRemove(data.id);
+        const message = data.playerId === socket.id
+          ? `You collected ${data.label}!`
+          : `${data.username} collected ${data.label}!`;
+        setCombatMessage(message);
+        setEventFeed((feed) => [
+          { id: `${Date.now()}-${Math.random()}`, text: `✨ ${message}`, kind: "hit" },
+          ...feed
+        ].slice(0, 5));
+        if (data.playerId === socket.id && data.type !== "health") {
+          const duration = 8000;
+          setActivePowerups((current) => ({ ...current, [data.type]: Date.now() + duration }));
+          window.setTimeout(() => setCombatMessage(""), 2600);
+        }
       });
 
       socket.on("snowballSpawned", (data) => {
@@ -177,20 +422,58 @@ function App() {
       });
 
       socket.on("snowballImpact", (data) => {
+        playGameSound("impact");
         combatRef.current?.impact(data);
+        if (data.targetId === socket.id) {
+          setHitFeedback(true);
+          if (hitFeedbackTimerRef.current) {
+            window.clearTimeout(hitFeedbackTimerRef.current);
+          }
+          hitFeedbackTimerRef.current = window.setTimeout(() => {
+            setHitFeedback(false);
+            hitFeedbackTimerRef.current = null;
+          }, 420);
+        }
       });
 
       socket.on("combatMessage", (message) => {
         setCombatMessage(message);
+        setEventFeed((feed) => [
+          { id: `${Date.now()}-${Math.random()}`, text: message, kind: "hit" },
+          ...feed
+        ].slice(0, 5));
         window.setTimeout(() => setCombatMessage(""), 2200);
       });
 
       socket.on("playerEliminated", (data) => {
-        setEliminationMessage(
-          data.playerId === socket.id
-            ? "You have been eliminated!"
-            : `${data.username} has been eliminated!`
-        );
+        playGameSound("eliminate");
+        const message = data.playerId === socket.id
+          ? "You have been eliminated!"
+          : `${data.username} has been eliminated!`;
+        setEliminationMessage(message);
+        setEventFeed((feed) => [
+          { id: `${Date.now()}-${Math.random()}`, text: `☠ ${message}`, kind: "elimination" },
+          ...feed
+        ].slice(0, 5));
+
+        if (data.winnerId === socket.id && data.playerId !== socket.id) {
+          setKillStreak((previous) => {
+            const next = previous + 1;
+            const announcement = next >= 5 ? `${next} KILL STREAK! UNSTOPPABLE!`
+              : next >= 3 ? `${next} KILL STREAK! ON FIRE!`
+              : next === 2 ? "DOUBLE ELIMINATION!"
+              : "FIRST ELIMINATION!";
+            setStreakAnnouncement(announcement);
+            if (streakTimerRef.current) window.clearTimeout(streakTimerRef.current);
+            streakTimerRef.current = window.setTimeout(() => setStreakAnnouncement(""), 2400);
+            return next;
+          });
+        }
+
+        if (data.playerId === socket.id) {
+          setKillStreak(0);
+          setStreakAnnouncement("");
+        }
       });
 
       socket.on("roomError", (message) => {
@@ -246,7 +529,7 @@ function App() {
     });
 
     renderer.setSize(container.clientWidth, container.clientHeight);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -398,7 +681,7 @@ function App() {
       scene.add(group);
     }
 
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 10; i++) {
       const angle = (i / 20) * Math.PI * 2;
       const distance = 83 + (i % 3) * 5;
 
@@ -1212,26 +1495,22 @@ function App() {
     localPlayerRef.current = player;
 
     // =====================================
-    // KEYBOARD CONTROLS
+    // MINECRAFT-STYLE MOUSE CONTROLS
     // =====================================
 
     const keys = {};
     let cameraYaw = 0;
-    let cameraHeight = 7;
+    let cameraPitch = 0.12;
     let walkingTime = 0;
     let throwTimer = 0;
+    let pointerLocked = false;
+    const mouseSensitivity = 0.0025;
 
     function handleKeyDown(event) {
       const key = event.key.toLowerCase();
-
-      if (
-        key.startsWith("arrow") ||
-        ["w", "a", "s", "d"].includes(key)
-      ) {
-        event.preventDefault();
-      }
-
+      if (["w", "a", "s", "d", " "].includes(key)) event.preventDefault();
       keys[key] = true;
+      if (key === "escape") pointerLocked = false;
     }
 
     function handleKeyUp(event) {
@@ -1239,14 +1518,33 @@ function App() {
     }
 
     function handleBlur() {
-      Object.keys(keys).forEach((key) => {
-        keys[key] = false;
-      });
+      Object.keys(keys).forEach((key) => { keys[key] = false; });
+      pointerLocked = false;
+    }
+
+    function handlePointerLockChange() {
+      pointerLocked = document.pointerLockElement === renderer.domElement;
+    }
+
+    function handleMouseMove(event) {
+      if (!pointerLocked) return;
+      cameraYaw -= event.movementX * mouseSensitivity;
+      cameraPitch -= event.movementY * mouseSensitivity;
+      cameraPitch = THREE.MathUtils.clamp(cameraPitch, -0.22, 0.62);
+    }
+
+    function handleCanvasClick() {
+      if (connectedRef.current && document.pointerLockElement !== renderer.domElement) {
+        renderer.domElement.requestPointerLock?.();
+      }
     }
 
     window.addEventListener("keydown", handleKeyDown);
     window.addEventListener("keyup", handleKeyUp);
     window.addEventListener("blur", handleBlur);
+    document.addEventListener("mousemove", handleMouseMove);
+    document.addEventListener("pointerlockchange", handlePointerLockChange);
+    renderer.domElement.addEventListener("click", handleCanvasClick);
 
     // =====================================
     // SNOWBALLS AND IMPACT PARTICLES
@@ -1255,6 +1553,7 @@ function App() {
     const snowballs = [];
     const networkSnowballs = new Map();
     const impactParticles = [];
+    const impactRings = [];
 
     const snowballGeometry = new THREE.SphereGeometry(0.23, 16, 12);
     const snowballMaterial = mat(0xffffff, 0.55);
@@ -1263,8 +1562,11 @@ function App() {
       if (!data?.id || networkSnowballs.has(data.id)) return;
 
       const ball = new THREE.Mesh(snowballGeometry, snowballMaterial);
+      const size = Number.isFinite(data.size) ? data.size : 1;
+      ball.scale.setScalar(size);
       ball.position.set(data.x, data.y, data.z);
-      ball.castShadow = true;
+      ball.userData.targetPosition = new THREE.Vector3(data.x, data.y, data.z);
+      ball.castShadow = false;
       scene.add(ball);
       networkSnowballs.set(data.id, ball);
     }
@@ -1272,7 +1574,10 @@ function App() {
     function updateNetworkSnowball(data) {
       const ball = networkSnowballs.get(data.id);
       if (!ball) return;
-      ball.position.set(data.x, data.y, data.z);
+      if (!ball.userData.targetPosition) {
+        ball.userData.targetPosition = ball.position.clone();
+      }
+      ball.userData.targetPosition.set(data.x, data.y, data.z);
     }
 
     function impactNetworkSnowball(data) {
@@ -1291,95 +1596,164 @@ function App() {
       createImpact(position);
     }
 
+    const powerupMeshes = new Map();
+    const powerupColors = { health: 0x48e58b, rapid: 0x39c8ff, power: 0xffa33b };
+
+    function createPowerup(data) {
+      if (!data?.id || powerupMeshes.has(data.id)) return;
+      const group = new THREE.Group();
+      const color = powerupColors[data.type] || 0xffffff;
+      const crystal = new THREE.Mesh(
+        new THREE.IcosahedronGeometry(0.48, 1),
+        new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.65, roughness: 0.28, metalness: 0.12 })
+      );
+      crystal.position.y = 1.05;
+      group.add(crystal);
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.72, 0.055, 8, 28),
+        new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.85 })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.y = 0.12;
+      group.add(ring);
+      group.position.set(data.x, 0, data.z);
+      group.userData = { id: data.id, type: data.type, baseY: 0 };
+      scene.add(group);
+      powerupMeshes.set(data.id, group);
+    }
+
+    function removePowerup(id) {
+      const group = powerupMeshes.get(id);
+      if (!group) return;
+      scene.remove(group);
+      group.traverse((object) => {
+        if (object.geometry) object.geometry.dispose();
+        if (object.material) {
+          if (Array.isArray(object.material)) object.material.forEach((m) => m.dispose());
+          else object.material.dispose();
+        }
+      });
+      powerupMeshes.delete(id);
+    }
+
     combatRef.current = {
+      powerupSpawn: createPowerup,
+      powerupRemove: removePowerup,
       spawn: createNetworkSnowball,
       update: updateNetworkSnowball,
       impact: impactNetworkSnowball
     };
 
     function createImpact(position) {
-      const particleMaterial = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-      });
+      // Bright snow burst: varied particles with individual materials.
+      const particleColors = [0xffffff, 0xdff6ff, 0xa8e6ff];
 
-      for (let i = 0; i < 12; i++) {
+      for (let i = 0; i < 20; i++) {
+        const size = 0.045 + Math.random() * 0.085;
+        const particleMaterial = new THREE.MeshBasicMaterial({
+          color: particleColors[Math.floor(Math.random() * particleColors.length)],
+          transparent: true,
+          opacity: 1
+        });
         const particle = new THREE.Mesh(
-          new THREE.SphereGeometry(0.07 + Math.random() * 0.07, 7, 6),
+          new THREE.SphereGeometry(size, 7, 6),
           particleMaterial
         );
 
         particle.position.copy(position);
-
+        const angle = Math.random() * Math.PI * 2;
+        const spread = 2.2 + Math.random() * 3.8;
         const velocity = new THREE.Vector3(
-          (Math.random() - 0.5) * 5,
-          Math.random() * 4 + 1,
-          (Math.random() - 0.5) * 5
+          Math.cos(angle) * spread,
+          1.2 + Math.random() * 4.2,
+          Math.sin(angle) * spread
         );
 
         scene.add(particle);
-
-        impactParticles.push({
-          mesh: particle,
-          velocity,
-          life: 0.55,
-        });
+        impactParticles.push({ mesh: particle, velocity, life: 0.65 + Math.random() * 0.2, maxLife: 0.85 });
       }
+
+      // Expanding icy ring at the point of impact.
+      const ringMaterial = new THREE.MeshBasicMaterial({
+        color: 0xcaf2ff,
+        transparent: true,
+        opacity: 0.9,
+        side: THREE.DoubleSide,
+        depthWrite: false
+      });
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.28, 0.045, 5, 16),
+        ringMaterial
+      );
+      ring.rotation.x = -Math.PI / 2;
+      ring.position.copy(position);
+      ring.position.y = Math.max(0.06, position.y);
+      scene.add(ring);
+      impactRings.push({ mesh: ring, life: 0.38 });
     }
 
-    function throwSnowball() {
-      const ball = new THREE.Mesh(
-        snowballGeometry,
-        snowballMaterial
-      );
-
-      const direction = new THREE.Vector3(
-        -Math.sin(player.rotation.y),
-        0,
-        -Math.cos(player.rotation.y)
-      );
-
-      ball.position.copy(player.position);
-      ball.position.y = 1.6;
-
-      ball.position.add(direction.clone().multiplyScalar(0.9));
-
-      ball.userData.velocity = direction.multiplyScalar(10);
-      ball.userData.velocity.y = 5.5;
-      ball.userData.distance = 0;
-
-      ball.castShadow = true;
-      scene.add(ball);
-      snowballs.push(ball);
-
-      throwTimer = 0.35;
+    function getAimDirection() {
+      const horizontal = Math.cos(cameraPitch);
+      return new THREE.Vector3(
+        -Math.sin(cameraYaw) * horizontal,
+        Math.sin(cameraPitch),
+        -Math.cos(cameraYaw) * horizontal
+      ).normalize();
     }
 
-    function handlePointerDown() {
+    let chargeStartedAt = 0;
+    let chargeInterval = null;
+
+    function throwSnowball(charge) {
+      const direction = getAimDirection();
       const socket = socketRef.current;
-
       if (socket?.connected && roomCodeRef.current) {
-        const direction = {
-          x: -Math.sin(player.rotation.y),
-          z: -Math.cos(player.rotation.y)
-        };
-
-        socket.emit("throwSnowball", { direction });
+        playGameSound("throw");
+        socket.emit("throwSnowball", {
+          direction: { x: direction.x, y: direction.y, z: direction.z },
+          charge
+        });
         throwTimer = 0.35;
-      } else {
-        throwSnowball();
       }
     }
 
-    renderer.domElement.addEventListener(
-      "pointerdown",
-      handlePointerDown
-    );
+    function stopCharging() {
+      if (!chargeStartedAt) return;
+      const charge = Math.max(0, Math.min(1, (performance.now() - chargeStartedAt) / 1200));
+      chargeStartedAt = 0;
+      if (chargeInterval) window.clearInterval(chargeInterval);
+      chargeInterval = null;
+      setIsCharging(false);
+      setChargeAmount(0);
+      throwSnowball(charge);
+    }
+
+    function handlePointerDown(event) {
+      if (event.button !== 0) return;
+      if (!connectedRef.current) return;
+      if (document.pointerLockElement !== renderer.domElement) {
+        renderer.domElement.requestPointerLock?.();
+        return;
+      }
+      if (chargeStartedAt) return;
+      chargeStartedAt = performance.now();
+      setIsCharging(true);
+      setChargeAmount(0);
+      chargeInterval = window.setInterval(() => {
+        const amount = Math.min(1, (performance.now() - chargeStartedAt) / 1200);
+        setChargeAmount(amount);
+      }, 35);
+    }
+
+    renderer.domElement.addEventListener("pointerdown", handlePointerDown);
+    window.addEventListener("pointerup", stopCharging);
+    window.addEventListener("pointercancel", stopCharging);
 
     // =====================================
     // FALLING SNOW
     // =====================================
 
-    const snowCount = 2000;
+    const snowCount = 700;
     const snowPositions = new Float32Array(snowCount * 3);
 
     for (let i = 0; i < snowCount; i++) {
@@ -1426,17 +1800,7 @@ function App() {
 
       const delta = Math.min(clock.getDelta(), 0.05);
 
-      // CAMERA
-      if (keys["arrowleft"]) cameraYaw += 1.8 * delta;
-      if (keys["arrowright"]) cameraYaw -= 1.8 * delta;
-
-      if (keys["arrowup"]) {
-        cameraHeight = Math.min(cameraHeight + 5 * delta, 13);
-      }
-
-      if (keys["arrowdown"]) {
-        cameraHeight = Math.max(cameraHeight - 5 * delta, 4);
-      }
+      // Camera is controlled by mouse movement while pointer is locked.
 
       // MOVEMENT RELATIVE TO CAMERA
       let forward = 0;
@@ -1486,7 +1850,7 @@ function App() {
           player.position.z = nextZ;
         }
 
-        player.rotation.y = Math.atan2(-nx, -nz);
+        player.rotation.y = cameraYaw;
 
         // Walking animation
         walkingTime += delta * 11;
@@ -1519,6 +1883,9 @@ function App() {
         );
       }
 
+      // Keep the character facing the mouse-controlled camera direction.
+      if (connectedRef.current) player.rotation.y = cameraYaw;
+
       // Throwing animation
       if (throwTimer > 0) {
         throwTimer -= delta;
@@ -1544,18 +1911,20 @@ function App() {
         }
       }
 
-      // CAMERA FOLLOW
-      cameraOffset.set(0, cameraHeight, 11);
-      cameraOffset.applyAxisAngle(upAxis, cameraYaw);
+      // THIRD-PERSON CAMERA FOLLOW
+      const cameraDistance = 10.5;
+      const horizontalDistance = cameraDistance * Math.cos(cameraPitch);
+      cameraOffset.set(
+        Math.sin(cameraYaw) * horizontalDistance,
+        3.2 + Math.sin(cameraPitch) * cameraDistance,
+        Math.cos(cameraYaw) * horizontalDistance
+      );
 
-      const desiredPosition = player.position
-        .clone()
-        .add(cameraOffset);
-
-      camera.position.lerp(desiredPosition, 0.1);
+      const desiredPosition = player.position.clone().add(cameraOffset);
+      camera.position.lerp(desiredPosition, 0.16);
 
       cameraTarget.copy(player.position);
-      cameraTarget.y += 1.5;
+      cameraTarget.y += 1.45;
       camera.lookAt(cameraTarget);
 
       // SNOWBALL PHYSICS
@@ -1591,6 +1960,28 @@ function App() {
         }
       }
 
+      // Smooth remote snowball movement between server updates.
+      // The server sends snapshots periodically; this eases each ball toward
+      // the latest authoritative position on every rendered frame.
+      const snowballBlend = 1 - Math.exp(-delta * 24);
+      for (const ball of networkSnowballs.values()) {
+        const target = ball.userData.targetPosition;
+        if (target) ball.position.lerp(target, snowballBlend);
+      }
+
+      // Floating power-ups are collected through the server, which validates distance.
+      for (const [powerupId, pickup] of powerupMeshes) {
+        pickup.children[0].rotation.y += delta * 1.8;
+        pickup.children[0].rotation.x += delta * 0.8;
+        pickup.children[0].position.y = 1.05 + Math.sin(performance.now() * 0.0028 + pickup.position.x) * 0.16;
+        pickup.children[1].rotation.z += delta * 1.1;
+        const dx = player.position.x - pickup.position.x;
+        const dz = player.position.z - pickup.position.z;
+        if (connectedRef.current && dx * dx + dz * dz < 1.7 * 1.7) {
+          socketRef.current?.emit("collectPowerup", { id: powerupId });
+        }
+      }
+
       // IMPACT PARTICLES
       for (let i = impactParticles.length - 1; i >= 0; i--) {
         const particle = impactParticles[i];
@@ -1602,12 +1993,31 @@ function App() {
 
         particle.velocity.y -= 8 * delta;
         particle.life -= delta;
-        particle.mesh.scale.multiplyScalar(0.97);
+        particle.mesh.material.opacity = Math.max(0, particle.life / particle.maxLife);
+        particle.mesh.scale.multiplyScalar(0.985);
 
         if (particle.life <= 0) {
           scene.remove(particle.mesh);
           particle.mesh.geometry.dispose();
+          particle.mesh.material.dispose();
           impactParticles.splice(i, 1);
+        }
+      }
+
+      // EXPANDING IMPACT RINGS
+      for (let i = impactRings.length - 1; i >= 0; i--) {
+        const ring = impactRings[i];
+        ring.life -= delta;
+        const progress = 1 - Math.max(0, ring.life) / 0.38;
+        const scale = 1 + progress * 3.2;
+        ring.mesh.scale.set(scale, scale, scale);
+        ring.mesh.material.opacity = Math.max(0, ring.life / 0.38);
+
+        if (ring.life <= 0) {
+          scene.remove(ring.mesh);
+          ring.mesh.geometry.dispose();
+          ring.mesh.material.dispose();
+          impactRings.splice(i, 1);
         }
       }
 
@@ -1657,11 +2067,15 @@ function App() {
       window.removeEventListener("keyup", handleKeyUp);
       window.removeEventListener("blur", handleBlur);
       window.removeEventListener("resize", handleResize);
+      document.removeEventListener("mousemove", handleMouseMove);
+      document.removeEventListener("pointerlockchange", handlePointerLockChange);
 
-      renderer.domElement.removeEventListener(
-        "pointerdown",
-        handlePointerDown
-      );
+      renderer.domElement.removeEventListener("click", handleCanvasClick);
+      renderer.domElement.removeEventListener("pointerdown", handlePointerDown);
+      window.removeEventListener("pointerup", stopCharging);
+      window.removeEventListener("pointercancel", stopCharging);
+      if (chargeInterval) window.clearInterval(chargeInterval);
+      if (document.pointerLockElement === renderer.domElement) document.exitPointerLock?.();
 
       renderer.dispose();
       sceneRef.current = null;
@@ -1689,8 +2103,30 @@ function App() {
     };
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (hitFeedbackTimerRef.current) {
+        window.clearTimeout(hitFeedbackTimerRef.current);
+      }
+    };
+  }, []);
+
   return (
     <div className="app">
+      <style>{`
+        @keyframes incomingHitShake {
+          0%, 100% { transform: translate3d(0, 0, 0); }
+          15% { transform: translate3d(-5px, 2px, 0); }
+          30% { transform: translate3d(5px, -2px, 0); }
+          45% { transform: translate3d(-4px, -1px, 0); }
+          60% { transform: translate3d(4px, 1px, 0); }
+          75% { transform: translate3d(-2px, 0, 0); }
+        }
+        .incoming-hit-shake {
+          animation: incomingHitShake 260ms ease-out;
+          transform-origin: center;
+        }
+      `}</style>
       {connected && (
         <header className="game-header">
           <h1>❄ SNOWBALL ARENA</h1>
@@ -1698,13 +2134,101 @@ function App() {
             <span>🟢 {username || "Player"}</span>
             <span>❤️ {playerStats.find((p) => p.id === socketRef.current?.id)?.health ?? 100} HP</span>
             <span>⭐ {playerStats.find((p) => p.id === socketRef.current?.id)?.score ?? 0} Hits</span>
+            <button
+              onClick={() => { setAudioSettingsOpen((open) => !open); startAmbientSound(); }}
+              aria-expanded={audioSettingsOpen}
+              style={{ padding: "7px 11px", borderRadius: "8px", border: "1px solid rgba(155,220,255,0.45)", background: "rgba(8,32,52,0.8)", color: "#eaf8ff", cursor: "pointer", fontWeight: 700 }}
+            >
+              ⚙️ AUDIO SETTINGS
+            </button>
           </div>
         </header>
       )}
 
+      {connected && audioSettingsOpen && (
+        <section style={{ position: "fixed", top: 76, right: 18, zIndex: 30, width: "min(320px, calc(100vw - 36px))", padding: "18px", borderRadius: "14px", color: "#eef8ff", background: "rgba(5, 22, 40, 0.96)", border: "1px solid rgba(139,216,255,0.55)", boxShadow: "0 16px 45px rgba(0,0,0,0.4)" }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "14px" }}>
+            <strong style={{ letterSpacing: "1px" }}>AUDIO SETTINGS</strong>
+            <button onClick={() => setAudioSettingsOpen(false)} style={{ border: 0, background: "transparent", color: "white", fontSize: "20px", cursor: "pointer" }}>✕</button>
+          </div>
+          <label style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px", fontWeight: 700 }}>
+            <span>Sound effects</span><span>{soundEnabled ? `${sfxVolume}%` : "Muted"}</span>
+          </label>
+          <input aria-label="Sound effects volume" type="range" min="0" max="100" value={sfxVolume} onChange={(event) => { setSfxVolume(Number(event.target.value)); setSoundEnabled(Number(event.target.value) > 0); }} style={{ width: "100%", accentColor: "#8bd8ff" }} />
+          <label style={{ display: "flex", justifyContent: "space-between", margin: "16px 0 8px", fontWeight: 700 }}>
+            <span>Winter ambience</span><span>{ambienceVolume}%</span>
+          </label>
+          <input aria-label="Winter ambience volume" type="range" min="0" max="100" value={ambienceVolume} onChange={(event) => setAmbienceVolume(Number(event.target.value))} style={{ width: "100%", accentColor: "#8bd8ff" }} />
+          <p style={{ color: "#a9c9dc", fontSize: "12px", lineHeight: 1.5, margin: "12px 0 0" }}>Adjust game effects and soft winter wind independently.</p>
+        </section>
+      )}
+
       <main className="game-container">
-        <div style={{ position: "relative" }}>
+        <div
+          className={connected && hitFeedback ? "incoming-hit-shake" : ""}
+          style={{ position: "relative" }}
+        >
           <div ref={mountRef} className="game-screen" />
+          {connected && hitFeedback && (
+            <div
+              aria-live="polite"
+              style={{
+                position: "absolute",
+                inset: 0,
+                zIndex: 8,
+                pointerEvents: "none",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: "radial-gradient(ellipse at center, transparent 35%, rgba(255,35,45,0.42) 100%)",
+                border: "5px solid rgba(255,55,65,0.72)",
+                boxSizing: "border-box",
+                animation: "damageFlash 420ms ease-out forwards"
+              }}
+            >
+              <span style={{
+                color: "#fff",
+                fontSize: "clamp(18px, 3vw, 30px)",
+                fontWeight: 1000,
+                letterSpacing: "3px",
+                textShadow: "0 2px 12px #8b1018, 0 0 20px #ff2638"
+              }}>− HIT −</span>
+              <style>{`@keyframes damageFlash { 0% { opacity: 1; } 35% { opacity: .9; } 100% { opacity: 0; } }`}</style>
+            </div>
+          )}
+          {connected && (
+            <div style={{ position: "absolute", left: "50%", top: "50%", transform: "translate(-50%, -50%)", zIndex: 6, pointerEvents: "none", display: "flex", flexDirection: "column", alignItems: "center", gap: "10px" }}>
+              <div style={{ color: isCharging && chargeAmount >= 1 ? "#ffd45e" : "white", fontSize: "26px", fontWeight: 300, lineHeight: 1, textShadow: "0 1px 5px #001526, 0 0 3px #001526" }}>+</div>
+              {isCharging && (
+                <div style={{ width: "150px", padding: "7px 9px", borderRadius: "9px", background: "rgba(3,18,32,0.88)", border: "1px solid rgba(190,230,255,0.65)", boxShadow: "0 4px 16px rgba(0,0,0,0.35)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", color: "#eaf8ff", fontSize: "10px", fontWeight: 900, letterSpacing: "1px", marginBottom: "5px" }}><span>CHARGING</span><span>{Math.round(chargeAmount * 100)}%</span></div>
+                  <div style={{ height: "8px", background: "rgba(255,255,255,0.18)", borderRadius: "8px", overflow: "hidden" }}>
+                    <div style={{ width: `${chargeAmount * 100}%`, height: "100%", borderRadius: "8px", background: "linear-gradient(90deg,#7bdcff,#ffd45e)", transition: "width 35ms linear" }} />
+                  </div>
+                  <div style={{ color: "#bcd9eb", fontSize: "9px", textAlign: "center", marginTop: "4px" }}>RELEASE TO THROW</div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {connected && Object.entries(activePowerups).some(([, expiry]) => expiry > powerupNow) && (
+            <div style={{ position: "absolute", left: 14, bottom: 14, zIndex: 7, display: "flex", flexDirection: "column", gap: 7, pointerEvents: "none" }}>
+              {Object.entries(activePowerups).filter(([, expiry]) => expiry > powerupNow).map(([type, expiry]) => {
+                const remaining = Math.max(0, (expiry - powerupNow) / 1000);
+                const details = {
+                  rapid: { label: "RAPID FIRE", icon: "⚡", color: "#39c8ff" },
+                  power: { label: "POWER THROW", icon: "💥", color: "#ffad52" }
+                }[type];
+                if (!details) return null;
+                return (
+                  <div key={type} style={{ minWidth: 132, padding: "7px 10px", borderRadius: 9, color: "#f3fbff", background: "rgba(3,18,32,0.88)", border: `1px solid ${details.color}`, boxShadow: "0 3px 12px rgba(0,0,0,0.3)" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", gap: 10, fontSize: 10, fontWeight: 900, letterSpacing: ".7px" }}><span>{details.icon} {details.label}</span><span>{remaining.toFixed(1)}s</span></div>
+                    <div style={{ height: 4, marginTop: 6, borderRadius: 4, background: "rgba(255,255,255,.18)", overflow: "hidden" }}><div style={{ width: `${Math.min(100, remaining / 8 * 100)}%`, height: "100%", background: details.color }} /></div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {!connected && (
             <div style={{
@@ -1759,7 +2283,7 @@ function App() {
                 </div>
 
                 <p style={{ minHeight: "20px", margin: "14px 0 0", textAlign: "center", color: connectionMessage.startsWith("Could") || connectionMessage.includes("not found") ? "#ff9b9b" : "#a9c7dc", fontSize: "13px" }}>{connectionMessage}</p>
-                <p style={{ margin: "8px 0 0", textAlign: "center", color: "#7798b1", fontSize: "11px" }}>WASD to move · Mouse click to throw</p>
+                <p style={{ margin: "8px 0 0", textAlign: "center", color: "#7798b1", fontSize: "11px" }}>WASD to move · Move mouse to aim · Left click to throw</p>
               </div>
             </div>
           )}
@@ -1770,11 +2294,117 @@ function App() {
             </div>
           )}
 
+          {connected && matchStatus === "playing" && eventFeed.length > 0 && (
+            <div style={{
+              position: "absolute", top: "76px", right: "16px", zIndex: 8,
+              width: "min(290px, calc(100% - 32px))", display: "flex",
+              flexDirection: "column", gap: "6px", pointerEvents: "none"
+            }}>
+              {eventFeed.map((event) => (
+                <div key={event.id} style={{
+                  padding: "9px 12px", borderRadius: "9px",
+                  color: "#f5fbff", fontSize: "12px", fontWeight: 750,
+                  background: event.kind === "elimination"
+                    ? "rgba(105, 31, 48, 0.92)"
+                    : "rgba(8, 39, 61, 0.9)",
+                  border: event.kind === "elimination"
+                    ? "1px solid rgba(255,150,165,0.75)"
+                    : "1px solid rgba(125,205,245,0.55)",
+                  boxShadow: "0 4px 14px rgba(0,0,0,0.22)"
+                }}>
+                  {event.text}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {connected && (matchStatus === "waiting" || matchStatus === "countdown") && (
+            <div style={{
+              position: "absolute", left: "50%", top: "50%", transform: "translate(-50%, -50%)",
+              zIndex: 9, width: "min(390px, calc(100% - 32px))", boxSizing: "border-box",
+              padding: "22px", borderRadius: "18px", textAlign: "center", color: "#f3f9ff",
+              background: "linear-gradient(145deg, rgba(8,34,57,0.96), rgba(8,19,36,0.96))",
+              border: "1px solid rgba(145,215,255,0.75)", boxShadow: "0 18px 55px rgba(0,0,0,0.42)",
+              backdropFilter: "blur(9px)"
+            }}>
+              <div style={{ fontSize: "11px", letterSpacing: "3px", fontWeight: 900, color: "#9bdcff" }}>SNOWBALL ARENA LOBBY</div>
+              <h2 style={{ margin: "8px 0 5px", fontSize: "25px" }}>
+                {matchStatus === "countdown" ? "GET READY!" : "WAITING FOR PLAYERS"}
+              </h2>
+              <p style={{ margin: "0 0 15px", color: "#b9d2e5", fontSize: "13px" }}>
+                {matchStatus === "countdown" ? "The battle is about to begin" : "Share your room code and invite your friends."}
+              </p>
+              {matchStatus === "countdown" ? (
+                <div style={{ fontSize: "56px", lineHeight: 1.1, fontWeight: 900, color: "#a8e3ff", textShadow: "0 0 22px rgba(100,195,255,0.45)" }}>{countdownValue}</div>
+              ) : (
+                <div style={{ display: "flex", justifyContent: "center", gap: "7px", marginBottom: "15px" }}>
+                  {[0, 1, 2, 3].map((slot) => (
+                    <div key={slot} style={{ width: "42px", height: "7px", borderRadius: "9px", background: slot < playerStats.length ? "#8bd8ff" : "rgba(160,200,225,0.22)" }} />
+                  ))}
+                </div>
+              )}
+              <div style={{ textAlign: "left", padding: "12px 14px", borderRadius: "12px", background: "rgba(255,255,255,0.06)", border: "1px solid rgba(190,225,245,0.13)" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "8px", color: "#9bdcff", fontSize: "11px", letterSpacing: "1.5px", fontWeight: 900 }}>
+                  <span>PLAYERS IN ROOM</span><span>{playerStats.length}/4</span>
+                </div>
+                {playerStats.length ? playerStats.map((p) => (
+                  <div key={p.id} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "10px", padding: "8px 0", borderTop: "1px solid rgba(255,255,255,0.08)" }}>
+                    <span style={{ fontWeight: 700 }}>{p.id === socketRef.current?.id ? "❄ " : "☃ "}{p.username}{p.id === socketRef.current?.id ? " (You)" : ""}</span>
+                    <span style={{ color: "#8fe0ae", fontSize: "11px", fontWeight: 800 }}>READY</span>
+                  </div>
+                )) : <div style={{ color: "#b9d2e5", fontSize: "13px" }}>Waiting for player details…</div>}
+              </div>
+              {matchStatus === "waiting" && <div style={{ marginTop: "13px", color: "#a9c7dc", fontSize: "12px" }}>{playerStats.length < 2 ? "At least 2 players are needed to start." : "Players joined! Starting shortly…"}</div>}
+            </div>
+          )}
+
         {(combatMessage || eliminationMessage) && (
           <div style={{ padding: "9px 14px", marginBottom: "10px", borderRadius: "9px", background: eliminationMessage ? "#71333b" : "#174b68", color: "white", fontWeight: 600 }}>
             {eliminationMessage || combatMessage}
           </div>
         )}
+
+          {connected && streakAnnouncement && matchStatus === "playing" && (
+            <div style={{
+              position: "absolute",
+              top: "82px",
+              left: "50%",
+              transform: "translateX(-50%)",
+              zIndex: 15,
+              padding: "12px 22px",
+              borderRadius: "14px",
+              color: "#fff4c2",
+              background: "linear-gradient(135deg, rgba(105,48,12,.96), rgba(45,29,18,.96))",
+              border: "2px solid #ffc45c",
+              boxShadow: "0 0 24px rgba(255,170,45,.55)",
+              fontSize: "18px",
+              fontWeight: 900,
+              letterSpacing: "1.5px",
+              textAlign: "center",
+              pointerEvents: "none"
+            }}>
+              🔥 {streakAnnouncement}
+            </div>
+          )}
+
+          {connected && killStreak > 0 && matchStatus === "playing" && (
+            <div style={{
+              position: "absolute",
+              top: "16px",
+              right: "18px",
+              zIndex: 8,
+              padding: "8px 12px",
+              borderRadius: "10px",
+              color: "#ffe4a3",
+              background: "rgba(42,25,12,.88)",
+              border: "1px solid rgba(255,190,80,.65)",
+              fontSize: "12px",
+              fontWeight: 900,
+              pointerEvents: "none"
+            }}>
+              🔥 {killStreak} ELIMINATION{killStreak === 1 ? "" : "S"}
+            </div>
+          )}
 
           {connected && (
             <div style={{
@@ -1921,9 +2551,9 @@ function App() {
 
         {connected && <div className="game-controls">
           <span><b>W A S D</b> Move</span>
-          <span><b>← →</b> Rotate Camera</span>
-          <span><b>↑ ↓</b> Camera Height</span>
-          <span><b>Mouse Click</b> Throw Snowball (25 damage)</span>
+          <span><b>Mouse</b> Look and aim</span>
+          <span><b>Hold + release left click</b> Charge and throw</span>
+          <span><b>Esc</b> Release mouse</span>
         </div>}
       </main>
     </div>
